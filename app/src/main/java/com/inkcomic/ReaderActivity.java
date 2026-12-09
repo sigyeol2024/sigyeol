@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -18,6 +19,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -50,6 +52,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
             {Settings.BOLD, "글자 굵게", new String[]{"끔", "켬"}},
             {Settings.VOL, "볼륨키", new String[]{"아래 = 다음", "위 = 다음"}},
             {Settings.TAP, "좌우 탭", new String[]{"기본", "반대로"}},
+            {Settings.VSWIPE, "위아래 밀기", new String[]{"밝기 (앱 안)", "밝기 (기기 전체)", "쪽 넘기기"}},
             {Settings.ORIENT, "화면 방향", new String[]{"자동", "세로", "가로"}},
             {Settings.PAGENUM, "쪽 번호", new String[]{"숨김", "표시"}},
     };
@@ -77,6 +80,8 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     private int vw, vh;
     private Page shown;
     private int lastShownPage = -1, turns;
+    private float brightStart, brightNow = -1;
+    private int brightShown = -1;
     private volatile int generation, wantPage;
     private volatile boolean dead;
 
@@ -113,6 +118,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         setContentView(root);
         hideSystemUi();
         view.show(null, 0, "여는 중…", null, false);
+        applySavedBrightness();
 
         thread = new HandlerThread("render");
         thread.start();
@@ -434,6 +440,100 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         }
     }
 
+    // ---------------------------------------------------------------- 밝기 (위아래로 끌기)
+
+    @Override
+    public boolean brightnessGesture() {
+        return s.verticalSwipe() != 2;
+    }
+
+    @Override
+    public void onBrightnessStart() {
+        if (s.verticalSwipe() == 1 && !canWriteSystem()) {
+            requestWriteSystem();
+            return;
+        }
+        brightStart = currentBrightness();
+        brightNow = brightStart;
+        brightShown = -1;
+    }
+
+    @Override
+    public void onBrightnessDrag(float amount) {
+        if (s.verticalSwipe() == 1 && !canWriteSystem()) return;
+        float b = Math.max(0f, Math.min(1f, brightStart + amount));
+        if (Math.abs(b - brightNow) < 0.004f && brightShown >= 0) return;
+        brightNow = b;
+        setBrightness(b);
+        int pct = Math.round(b * 100);
+        if (brightShown < 0 || Math.abs(pct - brightShown) >= 5 || pct == 0 || pct == 100) {
+            brightShown = pct; // 전자잉크는 다시 그리기가 느려서 5% 단위로만 표시를 바꾼다
+            view.setOverlay("밝기 " + pct + "%", 0);
+        }
+    }
+
+    @Override
+    public void onBrightnessEnd() {
+        if (brightShown < 0) return;
+        view.setOverlay("밝기 " + Math.round(brightNow * 100) + "%", 900);
+        if (s.verticalSwipe() == 0) prefs.edit().putFloat("brightness", brightNow).apply();
+    }
+
+    /** 지금 밝기 (0~1). 앱에서 정한 값이 없으면 기기 설정값. */
+    private float currentBrightness() {
+        float w = getWindow().getAttributes().screenBrightness;
+        if (s.verticalSwipe() == 0 && w >= 0) return w;
+        try {
+            int v = android.provider.Settings.System.getInt(getContentResolver(),
+                    android.provider.Settings.System.SCREEN_BRIGHTNESS, 128);
+            return Math.max(0f, Math.min(1f, v / 255f));
+        } catch (RuntimeException e) {
+            return 0.5f;
+        }
+    }
+
+    private void setBrightness(float b) {
+        if (s.verticalSwipe() == 1) {
+            try {
+                android.provider.Settings.System.putInt(getContentResolver(),
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+                android.provider.Settings.System.putInt(getContentResolver(),
+                        android.provider.Settings.System.SCREEN_BRIGHTNESS, Math.round(b * 255));
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "기기 밝기를 바꿀 수 없습니다", Toast.LENGTH_SHORT).show();
+            }
+        } else {
+            setWindowBrightness(b);
+        }
+    }
+
+    private void setWindowBrightness(float b) {
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = b;
+        getWindow().setAttributes(lp);
+    }
+
+    /** "앱 안" 모드면 저장해 둔 밝기를, 아니면 기기 설정을 따른다. */
+    private void applySavedBrightness() {
+        float b = s.verticalSwipe() == 0 ? prefs.getFloat("brightness", -1f) : -1f;
+        setWindowBrightness(b < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : b);
+    }
+
+    private boolean canWriteSystem() {
+        return Build.VERSION.SDK_INT < 23 || android.provider.Settings.System.canWrite(this);
+    }
+
+    private void requestWriteSystem() {
+        Toast.makeText(this, "기기 밝기를 바꾸려면 '시스템 설정 수정'을 허용해 주세요", Toast.LENGTH_LONG).show();
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException ignored) {
+            // 설정 화면이 없는 기기
+        }
+    }
+
     // ---------------------------------------------------------------- 메뉴
 
     private String posText(int p) {
@@ -553,6 +653,10 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 break;
             case Settings.ORIENT:
                 applyOrientation();
+                break;
+            case Settings.VSWIPE:
+                if (s.verticalSwipe() == 1 && !canWriteSystem()) requestWriteSystem();
+                applySavedBrightness();
                 break;
             case Settings.PAGENUM:
                 Page p = cache.get(page);
