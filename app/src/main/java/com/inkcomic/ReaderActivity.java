@@ -112,6 +112,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
         hideSystemUi();
+        view.show(null, 0, "여는 중…", null, false);
 
         thread = new HandlerThread("render");
         thread.start();
@@ -149,7 +150,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         }
         if (src.count() == 0) {
             closeOnWorker(src);
-            onOpenFailed("그림이 없습니다");
+            onOpenFailed("볼 수 있는 그림이 없습니다");
             return;
         }
         source = src;
@@ -163,7 +164,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     private void onOpenFailed(String why) {
         if (dead) return;
         if (key.equals(prefs.getString("last_uri", null))) prefs.edit().remove("last_uri").apply();
-        Toast.makeText(this, "열 수 없습니다: " + (why == null ? "알 수 없는 오류" : why), Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "열 수 없습니다\n" + (why == null ? "알 수 없는 오류" : why), Toast.LENGTH_LONG).show();
         finish();
     }
 

@@ -1,6 +1,8 @@
 package com.inkcomic;
 
 import java.io.EOFException;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -12,6 +14,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 
@@ -22,6 +27,8 @@ import java.util.zip.Inflater;
  *
  * 목차가 없거나 깨진 파일(덜 받은 파일, 앞뒤에 군더더기가 붙은 파일)은
  * 처음부터 각 항목 머리말을 따라가며 읽을 수 있는 그림을 모두 찾는다 (복구 모드).
+ * 확장자로 그림을 못 찾으면 파일 내용(앞부분)을 보고 그림인지 판단한다.
+ * 다른 파일 안에 들어 있는 ZIP(압축 안의 압축)도 base/length 구간으로 직접 읽는다.
  */
 final class ZipIndex {
     static final class Entry {
@@ -45,48 +52,228 @@ final class ZipIndex {
     private static final long EOCD_SEARCH = 8L << 20; // 끝에 붙은 군더더기를 이만큼까지 건너뛰며 목차를 찾는다
     private static final String[] NAME_CHARSETS = {"UTF-8", "MS949", "x-windows-949", "EUC-KR", "Shift_JIS"};
 
-    final List<Entry> images;
+    /** 쪽으로 쓸 그림 */
+    final ArrayList<Entry> images = new ArrayList<>();
+    /** 안에 들어 있는 ZIP/CBZ (여러 권 묶음) */
+    final ArrayList<Entry> archives = new ArrayList<>();
+    /** 확장자로는 그림이 아닌 나머지 파일 */
+    private final ArrayList<Entry> others = new ArrayList<>();
+    private final TreeMap<String, Integer> extCounts = new TreeMap<>();
+    private int encrypted, total;
     /** 목차 없이 복구 모드로 읽었으면 true */
     final boolean recovered;
     private final FileChannel ch;
-    private final long fileSize;
+    private final long base, fileSize;
 
-    /** 채널은 닫지 않는다. 파일 디스크립터의 주인이 닫는다. */
     ZipIndex(FileChannel ch) throws IOException {
+        this(ch, 0, ch.size());
+    }
+
+    /** ch 의 [base, base+length) 구간을 ZIP 파일로 본다. 채널은 닫지 않는다. */
+    ZipIndex(FileChannel ch, long base, long length) throws IOException {
         this.ch = ch;
-        this.fileSize = ch.size();
+        this.base = base;
+        this.fileSize = length;
         if (fileSize < 30) throw new IOException("ZIP 파일이 너무 작습니다");
 
-        List<Entry> list = null;
+        boolean found = false;
         try {
-            list = readCentralDirectory();
+            found = readCentralDirectory();
         } catch (IOException ignored) {
             // 목차가 깨졌다 → 복구 모드
         }
         boolean rec = false;
-        if (list == null || list.isEmpty()) {
-            List<Entry> scanned = scanLocalHeaders();
-            if (!scanned.isEmpty()) {
-                list = scanned;
-                rec = true;
-            } else if (list == null) {
-                throw new IOException("ZIP 파일이 손상되어 그림을 찾을 수 없습니다");
-            }
+        if (!found || total == 0) {
+            clearLists();
+            scanLocalHeaders();
+            rec = total > 0;
+            if (!rec && !found) throw new IOException("ZIP 파일이 손상되어 그림을 찾을 수 없습니다");
         }
-        Collections.sort(list, new Comparator<Entry>() {
+        if (images.isEmpty() && !others.isEmpty()) sniffOthers();
+        Comparator<Entry> byName = new Comparator<Entry>() {
             @Override
             public int compare(Entry a, Entry b) {
                 return NaturalOrder.INSTANCE.compare(a.name, b.name);
             }
-        });
-        images = list;
+        };
+        Collections.sort(images, byName);
+        Collections.sort(archives, byName);
         recovered = rec;
+    }
+
+    private void clearLists() {
+        images.clear();
+        archives.clear();
+        others.clear();
+        extCounts.clear();
+        encrypted = 0;
+        total = 0;
+    }
+
+    /** 항목 하나를 종류별로 나눈다. */
+    private void classify(String name, int flags, int method, long comp, long size, long local) {
+        if (name.endsWith("/") || name.endsWith("\\")) return;
+        if (name.startsWith("__MACOSX/") || name.contains("/__MACOSX/")) return;
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (name.startsWith(".", slash + 1)) return;
+        total++;
+        String lower = name.toLowerCase(Locale.ROOT);
+        int dot = lower.lastIndexOf('.');
+        String ext = dot > slash ? lower.substring(dot) : "(확장자 없음)";
+        Integer c = extCounts.get(ext);
+        extCounts.put(ext, c == null ? 1 : c + 1);
+        if ((flags & 1) != 0) {
+            encrypted++;
+            return;
+        }
+        Entry e = new Entry(name, method, comp, size, local);
+        if (Formats.isImageName(name)) images.add(e);
+        else if (lower.endsWith(".zip") || lower.endsWith(".cbz")) archives.add(e);
+        else if (size > 64 && size < MAX_ENTRY) others.add(e);
+    }
+
+    /** 확장자가 없거나 낯선 파일 중 내용이 그림인 것을 찾는다. */
+    private void sniffOthers() {
+        for (Entry e : others) {
+            try {
+                byte[] head = head(e, 16);
+                if (head != null && isImageMagic(head)) images.add(e);
+            } catch (IOException ignored) {
+                // 읽을 수 없는 항목은 건너뛴다
+            }
+        }
+    }
+
+    static boolean isImageMagic(byte[] b) {
+        if (b.length < 12) return false;
+        int b0 = b[0] & 255, b1 = b[1] & 255, b2 = b[2] & 255, b3 = b[3] & 255;
+        if (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) return true;                       // JPEG
+        if (b0 == 0x89 && b1 == 'P' && b2 == 'N' && b3 == 'G') return true;            // PNG
+        if (b0 == 'G' && b1 == 'I' && b2 == 'F' && b3 == '8') return true;             // GIF
+        if (b0 == 'B' && b1 == 'M') return true;                                       // BMP
+        if (b0 == 'R' && b1 == 'I' && b2 == 'F' && b3 == 'F'
+                && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return true; // WEBP
+        return b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p';              // HEIF/AVIF
+    }
+
+    /** 항목의 앞부분 n 바이트 (압축돼 있으면 조금만 풀어서). */
+    private byte[] head(Entry e, int n) throws IOException {
+        long data = dataStart(e);
+        int avail = (int) Math.min(e.compSize, 1 << 16);
+        if (avail <= 0 || data + avail > fileSize) return null;
+        byte[] raw = new byte[avail + 1];
+        readInto(raw, avail, data);
+        if (e.method == 0) {
+            byte[] r = new byte[Math.min(n, avail)];
+            System.arraycopy(raw, 0, r, 0, r.length);
+            return r;
+        }
+        if (e.method != 8) return null;
+        Inflater inf = new Inflater(true);
+        try {
+            inf.setInput(raw, 0, avail + 1);
+            byte[] out = new byte[n];
+            int got = 0;
+            while (got < n) {
+                int k = inf.inflate(out, got, n - got);
+                if (k == 0) break;
+                got += k;
+            }
+            return got == n ? out : null;
+        } catch (DataFormatException x) {
+            return null;
+        } finally {
+            inf.end();
+        }
+    }
+
+    /** 항목 데이터가 시작하는 위치 (이 ZIP 구간 기준). */
+    long dataStart(Entry e) throws IOException {
+        ByteBuffer h = read(e.localOffset, 30);
+        if (h.getInt(0) != LOCAL) throw new IOException("ZIP 항목이 손상되었습니다");
+        return e.localOffset + 30 + u16(h, 26) + u16(h, 28);
+    }
+
+    /** 채널 기준 절대 위치 (안에 든 ZIP 을 압축 없이 바로 읽을 때). */
+    long absoluteDataStart(Entry e) throws IOException {
+        return base + dataStart(e);
+    }
+
+    /** 항목을 파일로 풀어낸다 (압축된 안쪽 ZIP 용). */
+    void extract(Entry e, File dst) throws IOException {
+        long data = dataStart(e);
+        if (data + e.compSize > fileSize) throw new IOException("파일이 잘려 있습니다");
+        FileOutputStream out = new FileOutputStream(dst);
+        byte[] in = new byte[1 << 16];
+        try {
+            if (e.method == 0) {
+                long left = e.compSize, p = data;
+                while (left > 0) {
+                    int n = (int) Math.min(in.length, left);
+                    readInto(in, n, p);
+                    out.write(in, 0, n);
+                    p += n;
+                    left -= n;
+                }
+                return;
+            }
+            if (e.method != 8) throw new IOException("지원하지 않는 압축 방식입니다 (" + e.method + ")");
+            Inflater inf = new Inflater(true);
+            byte[] buf = new byte[1 << 16];
+            try {
+                long p = data, end = data + e.compSize;
+                boolean fed = false;
+                while (!inf.finished()) {
+                    if (inf.needsInput()) {
+                        int n = (int) Math.min(in.length, end - p);
+                        if (n <= 0) {
+                            if (fed) break;
+                            inf.setInput(new byte[1]); // 끝 표시용 여분 바이트
+                            fed = true;
+                            continue;
+                        }
+                        readInto(in, n, p);
+                        p += n;
+                        inf.setInput(in, 0, n);
+                    }
+                    int k = inf.inflate(buf);
+                    if (k > 0) out.write(buf, 0, k);
+                    else if (!inf.needsInput() && !inf.finished()) break;
+                }
+            } catch (DataFormatException x) {
+                throw new IOException("압축을 풀 수 없습니다", x);
+            } finally {
+                inf.end();
+            }
+        } finally {
+            out.close();
+        }
+    }
+
+    /** 그림을 못 찾았을 때 보여 줄 설명. */
+    String describeEmpty() {
+        if (total == 0) return "ZIP 안에 파일이 없습니다";
+        if (encrypted > 0 && encrypted == total) return "암호가 걸린 ZIP이라 열 수 없습니다";
+        StringBuilder sb = new StringBuilder("ZIP 안에 볼 수 있는 그림이 없습니다\n(들어 있는 것: ");
+        int shown = 0;
+        for (Map.Entry<String, Integer> m : extCounts.entrySet()) {
+            if (shown++ == 4) {
+                sb.append(" 등");
+                break;
+            }
+            if (shown > 1) sb.append(", ");
+            sb.append(m.getKey()).append(' ').append(m.getValue()).append("개");
+        }
+        sb.append(')');
+        if (extCounts.containsKey(".rar") || extCounts.containsKey(".cbr")) sb.append("\nRAR은 지원하지 않습니다");
+        if (encrypted > 0) sb.append("\n암호가 걸린 파일 ").append(encrypted).append("개");
+        return sb.toString();
     }
 
     // ------------------------------------------------------------ 정상 경로: 중앙 디렉터리
 
-    /** 목차를 찾아 읽는다. 찾지 못하면 null. */
-    private List<Entry> readCentralDirectory() throws IOException {
+    /** 목차를 찾아 읽는다. 찾으면 true. */
+    private boolean readCentralDirectory() throws IOException {
         long limit = Math.max(0, fileSize - EOCD_SEARCH);
         long hi = fileSize;
         int chunk = 1 << 20;
@@ -96,16 +283,15 @@ final class ZipIndex {
             ByteBuffer b = read(lo, len);
             for (int i = len - 22; i >= 0; i--) {
                 if (b.getInt(i) != EOCD) continue;
-                List<Entry> list = tryEocd(lo + i, b, i);
-                if (list != null) return list;
+                if (tryEocd(lo + i, b, i)) return true;
             }
             hi = lo;
         }
-        return null;
+        return false;
     }
 
-    /** eocdPos 에 있는 목차 끝 기록이 진짜인지 확인하고 목록을 만든다. 가짜면 null. */
-    private List<Entry> tryEocd(long eocdPos, ByteBuffer b, int i) throws IOException {
+    /** eocdPos 에 있는 목차 끝 기록이 진짜인지 확인하고 목록을 만든다. 가짜면 false. */
+    private boolean tryEocd(long eocdPos, ByteBuffer b, int i) throws IOException {
         long entries = u16(b, i + 10);
         long cdSize = u32(b, i + 12);
         long cdOff = u32(b, i + 16);
@@ -126,8 +312,8 @@ final class ZipIndex {
                 }
             }
         }
-        if (cdSize < 0 || cdSize > (64L << 20) || cdOff < 0) return null;
-        if (cdSize == 0) return entries == 0 ? new ArrayList<Entry>() : null;
+        if (cdSize < 0 || cdSize > (64L << 20) || cdOff < 0) return false;
+        if (cdSize == 0) return entries == 0;
         // 적힌 위치 그대로 먼저 보고, 아니면 앞에 군더더기가 붙은 파일로 보고 차이만큼 옮겨 본다
         long[] deltas = zip64 ? new long[]{0}
                 : new long[]{0, (eocdPos - cdSize) - cdOff, (eocdPos - 76 - cdSize) - cdOff};
@@ -135,13 +321,15 @@ final class ZipIndex {
             long cdStart = cdOff + delta;
             if (cdStart < 0 || cdStart + cdSize > fileSize) continue;
             ByteBuffer cd = read(cdStart, (int) cdSize);
-            if (cd.getInt(0) == CENTRAL) return parseCentral(cd, (int) cdSize, delta);
+            if (cd.getInt(0) == CENTRAL) {
+                parseCentral(cd, (int) cdSize, delta);
+                return true;
+            }
         }
-        return null;
+        return false;
     }
 
-    private List<Entry> parseCentral(ByteBuffer cd, int cdSize, long delta) {
-        ArrayList<Entry> list = new ArrayList<>();
+    private void parseCentral(ByteBuffer cd, int cdSize, long delta) {
         int p = 0;
         while (p + 46 <= cdSize && cd.getInt(p) == CENTRAL) {
             int flags = (int) u16(cd, p + 8);
@@ -172,28 +360,22 @@ final class ZipIndex {
 
             String name = decodeName(bytes(cd, nameAt, nLen), (flags & 0x800) != 0);
             long local = off + delta;
-            boolean encrypted = (flags & 1) != 0;
-            if (!encrypted && isPageImage(name) && local >= 0 && local + 30 + comp <= fileSize) {
-                list.add(new Entry(name, method, comp, size, local));
-            }
+            if (local >= 0 && local + 30 + comp <= fileSize) classify(name, flags, method, comp, size, local);
             p = extraEnd + cLen;
         }
-        return list;
     }
 
     // ------------------------------------------------------------ 복구 경로: 항목 머리말 따라가기
 
-    private List<Entry> scanLocalHeaders() {
-        ArrayList<Entry> list = new ArrayList<>();
+    private void scanLocalHeaders() {
         try {
-            scanInto(list);
+            scanInto();
         } catch (IOException e) {
-            // 파일 끝이 잘려 있다: 여기까지 찾은 그림만 쓴다
+            // 파일 끝이 잘려 있다: 여기까지 찾은 것만 쓴다
         }
-        return list;
     }
 
-    private void scanInto(ArrayList<Entry> list) throws IOException {
+    private void scanInto() throws IOException {
         long pos = find(0, LOCAL);
         int guard = 0;
         while (pos >= 0 && pos + 30 <= fileSize && guard++ < 500000) {
@@ -242,9 +424,7 @@ final class ZipIndex {
             }
             if (dataStart + comp > fileSize) break; // 잘린 마지막 항목
             if (method == 0) size = comp;
-            if ((flags & 1) == 0 && (method == 0 || method == 8) && isPageImage(name)) {
-                list.add(new Entry(name, method, comp, size, pos));
-            }
+            if (method == 0 || method == 8 || (flags & 1) != 0) classify(name, flags, method, comp, size, pos);
             pos = next;
         }
     }
@@ -327,9 +507,7 @@ final class ZipIndex {
         if (e.compSize > MAX_ENTRY || e.size > MAX_ENTRY || e.compSize < 0 || e.size < 0) {
             throw new IOException("그림 파일이 너무 큽니다");
         }
-        ByteBuffer h = read(e.localOffset, 30);
-        if (h.getInt(0) != LOCAL) throw new IOException("ZIP 항목이 손상되었습니다");
-        long data = e.localOffset + 30 + u16(h, 26) + u16(h, 28);
+        long data = dataStart(e);
         int comp = (int) e.compSize;
         if (data + comp > fileSize) throw new IOException("파일이 잘려 있어 이 쪽을 읽을 수 없습니다");
 
@@ -363,7 +541,7 @@ final class ZipIndex {
         ByteBuffer b = ByteBuffer.allocate(len);
         b.order(ByteOrder.LITTLE_ENDIAN);
         while (b.hasRemaining()) {
-            if (ch.read(b, pos + b.position()) < 0) throw new EOFException();
+            if (ch.read(b, base + pos + b.position()) < 0) throw new EOFException();
         }
         return b;
     }
@@ -371,7 +549,7 @@ final class ZipIndex {
     private void readInto(byte[] dst, int len, long pos) throws IOException {
         ByteBuffer b = ByteBuffer.wrap(dst, 0, len);
         while (b.hasRemaining()) {
-            if (ch.read(b, pos + b.position()) < 0) throw new EOFException();
+            if (ch.read(b, base + pos + b.position()) < 0) throw new EOFException();
         }
     }
 

@@ -39,7 +39,7 @@ final class Sources {
             }
         }
         try {
-            if (magic[0] == 'P' && magic[1] == 'K') return new ZipSource(pfd);
+            if (magic[0] == 'P' && magic[1] == 'K') return new ZipSource(pfd, ctx.getCacheDir(), uri.toString());
             if (magic[0] == 'R' && magic[1] == 'a' && magic[2] == 'r') {
                 throw new IOException("CBR(RAR) 형식은 지원하지 않습니다. CBZ로 변환해 주세요.");
             }

@@ -7,7 +7,7 @@ final class Formats {
     private Formats() {}
 
     private static final String[] IMAGE_EXT = {
-            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif"
+            ".jpg", ".jpeg", ".jpe", ".jfif", ".jif", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif"
     };
     private static final String[] COMIC_EXT = {".cbz", ".zip", ".pdf"};
 
