@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.PowerManager;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.SparseArray;
@@ -521,6 +522,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         @Override
         public void run() {
             int saved = prefs.getInt("bigme_level", -1);
+            if (!screenOn()) return; // 화면이 꺼져 있으면 조명을 건드리지 않는다
             if (s.verticalSwipe() == 0 && saved >= 0 && Light.setLevel(ReaderActivity.this, saved, false) == null) {
                 bigmeApplied = saved;
             }
@@ -538,9 +540,17 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         }
     }
 
-    /** '앱 안' 모드: 나갈 때 원래 밝기로 되돌린다. */
+    /**
+     * '앱 안' 모드: 다른 앱으로 나갈 때 원래 밝기로 되돌린다.
+     * 화면을 꺼서 멈춘 경우에는 아무것도 하지 않는다: 칩에 값을 쓰면 꺼진 조명이 다시 켜지고,
+     * 화면을 다시 켤 때는 Bigme 시스템이 자기 설정(원래 밝기)으로 조명을 켠다.
+     */
     private void bigmeLeave() {
         ui.removeCallbacks(bigmeReapply);
+        if (!screenOn()) {
+            bigmeApplied = -1;
+            return;
+        }
         if (s.verticalSwipe() == 0 && bigmeApplied >= 0 && bigmeOriginal >= 0 && bigmeApplied != bigmeOriginal) {
             Light.setLevel(this, bigmeOriginal, false);
         }
@@ -551,6 +561,16 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     protected void onResume() {
         super.onResume();
         if (bigme) bigmeEnter();
+    }
+
+    /** 화면이 켜져 있고 사용 중인지 (꺼지는 중이면 false). */
+    private boolean screenOn() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     @Override
