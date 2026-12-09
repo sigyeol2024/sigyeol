@@ -81,6 +81,8 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     private Page shown;
     private int lastShownPage = -1, turns;
     private float brightStart, brightNow = -1;
+    private boolean bigme, bigmeWarned;
+    private int bigmeOriginal = -1, bigmeApplied = -1;
     private int brightShown = -1;
     private volatile int generation, wantPage;
     private volatile boolean dead;
@@ -118,6 +120,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         setContentView(root);
         hideSystemUi();
         view.show(null, 0, "여는 중…", null, false);
+        bigme = Light.isBigme();
         applySavedBrightness();
 
         thread = new HandlerThread("render");
@@ -449,6 +452,14 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     @Override
     public void onBrightnessStart() {
+        if (bigme) {
+            int cur = bigmeApplied >= 0 ? bigmeApplied : Light.level(getContentResolver());
+            brightStart = cur >= 0 ? cur / (float) Light.MAX_LEVEL : 0.5f;
+            brightNow = brightStart;
+            brightShown = -1;
+            bigmeWarned = false;
+            return;
+        }
         if (s.verticalSwipe() == 1 && !canWriteSystem()) {
             requestWriteSystem();
             return;
@@ -460,6 +471,10 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
 
     @Override
     public void onBrightnessDrag(float amount) {
+        if (bigme) {
+            bigmeDrag(amount);
+            return;
+        }
         if (s.verticalSwipe() == 1 && !canWriteSystem()) return;
         float b = Math.max(0f, Math.min(1f, brightStart + amount));
         if (Math.abs(b - brightNow) < 0.004f && brightShown >= 0) return;
@@ -475,8 +490,73 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
     @Override
     public void onBrightnessEnd() {
         if (brightShown < 0) return;
+        if (bigme) {
+            view.setOverlay("밝기 " + bigmeApplied + " / " + Light.MAX_LEVEL, 900);
+            if (s.verticalSwipe() == 0 && bigmeApplied >= 0) prefs.edit().putInt("bigme_level", bigmeApplied).apply();
+            return;
+        }
         view.setOverlay("밝기 " + Math.round(brightNow * 100) + "%", 900);
         if (s.verticalSwipe() == 0) prefs.edit().putFloat("brightness", brightNow).apply();
+    }
+
+    // Bigme: 프론트라이트 칩을 직접 조절한다 (표준 밝기 설정이 프론트라이트에 반영되지 않는 기기)
+
+    private void bigmeDrag(float amount) {
+        float b = Math.max(0f, Math.min(1f, brightStart + amount));
+        int lvl = Math.round(b * Light.MAX_LEVEL);
+        if (lvl == bigmeApplied && brightShown >= 0) return;
+        String err = Light.setLevel(this, lvl, s.verticalSwipe() == 1 && canWriteSystem());
+        if (err != null) {
+            if (!bigmeWarned) Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+            bigmeWarned = true;
+            return;
+        }
+        bigmeApplied = lvl;
+        brightNow = lvl / (float) Light.MAX_LEVEL;
+        brightShown = lvl;
+        view.setOverlay("밝기 " + lvl + " / " + Light.MAX_LEVEL, 0);
+    }
+
+    private final Runnable bigmeReapply = new Runnable() {
+        @Override
+        public void run() {
+            int saved = prefs.getInt("bigme_level", -1);
+            if (s.verticalSwipe() == 0 && saved >= 0 && Light.setLevel(ReaderActivity.this, saved, false) == null) {
+                bigmeApplied = saved;
+            }
+        }
+    };
+
+    /** '앱 안' 모드: 들어올 때 저장한 밝기로 (기기가 깨어나며 원래 값을 다시 켜는 경우를 위해 조금 뒤 한 번 더). */
+    private void bigmeEnter() {
+        bigmeOriginal = Light.level(getContentResolver());
+        bigmeApplied = -1;
+        int saved = prefs.getInt("bigme_level", -1);
+        if (s.verticalSwipe() == 0 && saved >= 0 && saved != bigmeOriginal) {
+            bigmeReapply.run();
+            ui.postDelayed(bigmeReapply, 700);
+        }
+    }
+
+    /** '앱 안' 모드: 나갈 때 원래 밝기로 되돌린다. */
+    private void bigmeLeave() {
+        ui.removeCallbacks(bigmeReapply);
+        if (s.verticalSwipe() == 0 && bigmeApplied >= 0 && bigmeOriginal >= 0 && bigmeApplied != bigmeOriginal) {
+            Light.setLevel(this, bigmeOriginal, false);
+        }
+        bigmeApplied = -1;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (bigme) bigmeEnter();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (bigme) bigmeLeave();
     }
 
     /** 지금 밝기 (0~1). 앱에서 정한 값이 없으면 기기 설정값. */
@@ -656,7 +736,16 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 break;
             case Settings.VSWIPE:
                 if (s.verticalSwipe() == 1 && !canWriteSystem()) requestWriteSystem();
-                applySavedBrightness();
+                if (bigme) {
+                    if (s.verticalSwipe() == 1 && bigmeApplied >= 0 && canWriteSystem()) {
+                        Light.setLevel(this, bigmeApplied, true); // 지금 밝기를 기기 설정으로 굳힌다
+                    } else if (s.verticalSwipe() == 2 && bigmeApplied >= 0 && bigmeOriginal >= 0) {
+                        Light.setLevel(this, bigmeOriginal, false);
+                        bigmeApplied = -1;
+                    }
+                } else {
+                    applySavedBrightness();
+                }
                 break;
             case Settings.PAGENUM:
                 Page p = cache.get(page);
