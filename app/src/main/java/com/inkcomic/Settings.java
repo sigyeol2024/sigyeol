@@ -6,10 +6,11 @@ import android.content.SharedPreferences;
 /** 보기 설정. 모든 책에 공통으로 적용된다. */
 final class Settings {
     static final int RTL = 0, FIT = 1, CROP = 2, SPLIT = 3, CONTRAST = 4,
-            REFRESH = 5, VOL = 6, TAP = 7, ORIENT = 8, PAGENUM = 9;
+            REFRESH = 5, VOL = 6, TAP = 7, ORIENT = 8, PAGENUM = 9, SHARPEN = 10, BOLD = 11;
     private static final String[] KEYS = {
-            "rtl", "fit", "crop", "split", "contrast", "refresh", "vol", "tap", "orient", "pagenum"};
-    private static final int[] DEFAULTS = {1, 0, 1, 1, 1, 0, 0, 0, 0, 0};
+            "rtl", "fit", "crop", "split", "contrast", "refresh", "vol", "tap", "orient", "pagenum",
+            "sharpen", "bold"};
+    private static final int[] DEFAULTS = {1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0};
     private static final int[] REFRESH_EVERY = {0, 1, 5, 10};
 
     final int[] v = new int[KEYS.length];
@@ -44,4 +45,6 @@ final class Settings {
     boolean tapInvert() { return v[TAP] != 0; }
     int orientation() { return v[ORIENT]; }
     boolean pageNumber() { return v[PAGENUM] != 0; }
+    int sharpen() { return v[SHARPEN]; }
+    boolean bold() { return v[BOLD] != 0; }
 }

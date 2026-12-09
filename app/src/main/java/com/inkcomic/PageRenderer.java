@@ -1,21 +1,14 @@
 package com.inkcomic;
 
 import android.graphics.Bitmap;
-import android.graphics.ColorFilter;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Rect;
 
 /**
- * 한 쪽을 화면용 비트맵으로 만든다: 풀기 → 펼침면 나누기 → 여백 자르기 → 화면 크기로 맞추기 → 대비.
- * 결과는 화면 크기의 RGB_565 비트맵이라 넘길 때는 그냥 복사만 하면 된다.
+ * 한 쪽을 화면용 비트맵으로 만든다: 풀기 → 펼침면 나누기 → 여백 자르기 → 화면 크기로 맞추기 → 화질 보정.
+ * 보정(진하게·선명하게·굵게) 후 결과는 화면 크기의 RGB_565 비트맵이라 넘길 때는 그냥 복사만 하면 된다.
  */
 final class PageRenderer {
     private PageRenderer() {}
-
-    // 대비 단계별 검은점/흰점 (값이 클수록 회색이 진해져 전자잉크에서 또렷하다)
-    private static final int[] BLACK = {0, 12, 28, 44};
-    private static final int[] WHITE = {255, 250, 242, 234};
 
     static Page render(PageSource src, int index, int vw, int vh, Settings s) {
         Bitmap bm = null;
@@ -35,7 +28,6 @@ final class PageRenderer {
             } else {
                 regions = new Rect[]{new Rect(0, 0, w, h)};
             }
-            ColorFilter cf = contrast(s.contrast());
             Bitmap[] parts = new Bitmap[regions.length];
             for (int i = 0; i < regions.length; i++) {
                 Rect r = regions[i];
@@ -43,7 +35,7 @@ final class PageRenderer {
                     Rect c = cropRect(bm, r);
                     if (c != null) r = c;
                 }
-                parts[i] = fitToScreen(bm, r, vw, vh, s.fitWidth(), cf);
+                parts[i] = fitToScreen(bm, r, vw, vh, s);
             }
             return new Page(index, parts, null);
         } catch (Throwable t) { // OutOfMemoryError 포함: 한 쪽이 실패해도 앱은 계속
@@ -54,14 +46,24 @@ final class PageRenderer {
         }
     }
 
-    private static Bitmap fitToScreen(Bitmap bm, Rect r, int vw, int vh, boolean fitWidth, ColorFilter cf) {
+    private static Bitmap fitToScreen(Bitmap bm, Rect r, int vw, int vh, Settings s) {
+        boolean fitWidth = s.fitWidth();
         int cw = r.width(), ch = r.height();
         float sc = fitWidth ? vw / (float) cw : Math.min(vw / (float) cw, vh / (float) ch);
         if (fitWidth && ch * sc > vh * 4f) sc = vh * 4f / ch; // 아주 긴 그림은 메모리를 위해 제한
         int ow = Math.min(vw, Math.max(1, Math.round(cw * sc)));
         int oh = Math.max(1, Math.round(ch * sc));
         if (!fitWidth) oh = Math.min(oh, vh);
-        return Images.scaleRegion(bm, r, ow, oh, Bitmap.Config.RGB_565, cf);
+        if (!Enhance.active(s.contrast(), s.sharpen(), s.bold())) {
+            return Images.scaleRegion(bm, r, ow, oh, Bitmap.Config.RGB_565, null);
+        }
+        // 화면 크기로 줄인 뒤에 보정해야 실제로 보이는 픽셀 기준으로 선명해진다
+        Bitmap full = Images.scaleRegion(bm, r, ow, oh, Bitmap.Config.ARGB_8888, null);
+        Images.enhance(full, s.contrast(), s.sharpen(), s.bold());
+        Bitmap out = full.copy(Bitmap.Config.RGB_565, false);
+        full.recycle();
+        if (out == null) throw new IllegalStateException("메모리가 부족합니다");
+        return out;
     }
 
     /** 작게 줄인 흑백 사본으로 여백을 찾고, 원본 좌표로 돌려준다. */
@@ -87,16 +89,6 @@ final class PageRenderer {
                 r.top + (int) Math.ceil(box[3] * fy));
         if (!out.intersect(r) || out.width() < 8 || out.height() < 8) return null;
         return out;
-    }
-
-    private static ColorFilter contrast(int level) {
-        if (level <= 0 || level >= BLACK.length) return null;
-        float b = BLACK[level], k = 255f / (WHITE[level] - b), t = -b * k;
-        return new ColorMatrixColorFilter(new ColorMatrix(new float[]{
-                k, 0, 0, 0, t,
-                0, k, 0, 0, t,
-                0, 0, k, 0, t,
-                0, 0, 0, 1, 0}));
     }
 
     private static int maxPixels() {

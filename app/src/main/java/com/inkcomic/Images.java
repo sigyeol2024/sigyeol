@@ -66,6 +66,28 @@ final class Images {
         return out;
     }
 
+    /** ARGB_8888 비트맵을 한 줄씩 보정한다 (위·아래 줄 원본은 따로 보관하므로 제자리 처리 가능). */
+    static void enhance(Bitmap bm, int darken, int sharpen, boolean bold) {
+        if (!Enhance.active(darken, sharpen, bold)) return;
+        int w = bm.getWidth(), h = bm.getHeight();
+        int[] lut = Enhance.lut(darken);
+        int amt = Enhance.sharpAmount(sharpen);
+        int[] prev = new int[w], cur = new int[w], next = new int[w], out = new int[w];
+        int[] vr = new int[w], vg = new int[w], vb = new int[w];
+        bm.getPixels(cur, 0, w, 0, 0, w, 1);
+        System.arraycopy(cur, 0, prev, 0, w);
+        for (int y = 0; y < h; y++) {
+            if (y + 1 < h) bm.getPixels(next, 0, w, 0, y + 1, w, 1);
+            else System.arraycopy(cur, 0, next, 0, w);
+            Enhance.row(prev, cur, next, out, w, lut, amt, bold, vr, vg, vb);
+            bm.setPixels(out, 0, w, 0, y, w, 1);
+            int[] t = prev;
+            prev = cur;
+            cur = next;
+            next = t;
+        }
+    }
+
     static byte[] readAll(InputStream in) throws IOException {
         try {
             ByteArrayOutputStream bo = new ByteArrayOutputStream(1 << 16);

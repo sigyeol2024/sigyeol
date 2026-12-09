@@ -42,7 +42,9 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
             {Settings.FIT, "화면 맞춤", new String[]{"쪽 맞춤", "폭 맞춤"}},
             {Settings.CROP, "여백 자르기", new String[]{"끔", "켬"}},
             {Settings.SPLIT, "펼침면 나누기", new String[]{"끔", "켬"}},
-            {Settings.CONTRAST, "진하게", new String[]{"보통", "약간", "중간", "많이"}},
+            {Settings.CONTRAST, "진하게", new String[]{"끔", "약하게", "중간", "강하게"}},
+            {Settings.SHARPEN, "선명하게", new String[]{"끔", "약하게", "강하게"}},
+            {Settings.BOLD, "글자 굵게", new String[]{"끔", "켬"}},
             {Settings.REFRESH, "잔상 제거", new String[]{"끔", "매 쪽", "5쪽마다", "10쪽마다"}},
             {Settings.VOL, "볼륨키", new String[]{"아래 = 다음", "위 = 다음"}},
             {Settings.TAP, "좌우 탭", new String[]{"기본", "반대로"}},
@@ -499,7 +501,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48)));
         LinearLayout row = null;
         for (int i = 0; i < OPTIONS.length; i++) {
-            if (i % 2 == 0) {
+            if (i % 3 == 0) { // 한 줄에 3개
                 row = Ui.row(this);
                 bottom.addView(row);
             }
@@ -537,6 +539,8 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
             case Settings.CROP:
             case Settings.SPLIT:
             case Settings.CONTRAST:
+            case Settings.SHARPEN:
+            case Settings.BOLD:
                 viewIdx = 0;
                 invalidateAll();
                 show();
