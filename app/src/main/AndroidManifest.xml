@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 권한 없음: 노트는 앱 전용 폴더에 두고, PDF 는 시스템 저장 화면으로 내보낸다 -->
+<!-- 권한 없음: 노트는 앱 전용 폴더에 둔다 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
@@ -9,21 +9,17 @@
         android:supportsRtl="false"
         android:theme="@style/Ink">
 
+        <!-- 앱 전체가 화면 하나: 켜면 바로 종이 -->
         <activity
-            android:name=".ListActivity"
+            android:name=".NoteActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
-            android:exported="true">
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/Ink.Full">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <activity
-            android:name=".NoteActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            android:theme="@style/Ink.Full" />
     </application>
 </manifest>

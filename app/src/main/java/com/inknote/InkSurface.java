@@ -22,23 +22,21 @@ import java.util.List;
  * 그 작은 사각형만 화면에 보낸다 (SurfaceView 부분 갱신). 전자잉크는 바뀐 영역만 다시 그리므로
  * 화면 전체를 갱신하는 것보다 펜 반응이 훨씬 빠르다.
  *
- * 펜: 쓰기. 펜 뒤쪽(지우개 쪽): 닿은 획 지우기. 손가락: 좌우로 밀기 = 쪽 넘기기, 탭 = 메뉴,
- * 두 손가락 탭 = 되돌리기, 세 손가락 탭 = 다시 하기. 펜이 화면 가까이 있을 때 손바닥은 무시한다.
+ * 펜: 쓰기. 펜 뒤쪽(지우개 쪽): 닿은 획 지우기.
+ * 손가락 하나로 위아래로 끌기: 프론트라이트 밝기. 그 밖의 손가락·손바닥은 모두 무시한다.
+ * 펜이 화면 가까이 있거나 방금 뗐을 때, 손가락이 여럿 닿았을 때는 손바닥으로 보고 무시한다.
  */
 @SuppressLint("ViewConstructor")
 final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
     interface Listener {
         void onStrokeDone();
 
-        void onSwipe(int dir); // 1 다음 쪽, -1 이전 쪽
+        void onBrightnessStart();
 
-        void onTap();
+        /** 시작점부터 끈 양 (위로 +, 화면 높이의 60% = 1.0) */
+        void onBrightnessDrag(float amount);
 
-        void onUndoGesture();
-
-        void onRedoGesture();
-
-        boolean fingerDraws();
+        void onBrightnessEnd();
 
         float penWidth();
 
@@ -48,13 +46,23 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
     }
 
     private static final float ERASER_R = 18f;       // 지우개 반지름 (쪽 단위, 약 2mm)
-    private static final long PALM_MS = 600;         // 펜을 뗀 뒤 이 시간 동안 손가락 무시
+    private static final long PALM_MS = 800;         // 펜이 가까이 있거나 뗀 뒤 이 시간 동안 손가락 무시
 
     private final Listener listener;
     private final SurfaceHolder holder;
     private final Paint paint = Renderer.pen();
-    private final Rect dirty = new Rect(), tmp = new Rect();
+    private final Rect dirty = new Rect(), tmp = new Rect(), overlayRect = new Rect();
+    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG), box = new Paint();
     private final float slop;
+    private final Runnable hideOverlay = new Runnable() {
+        @Override
+        public void run() {
+            if (overlayRect.isEmpty()) return;
+            Rect r = new Rect(overlayRect);
+            overlayRect.setEmpty();
+            present(r);
+        }
+    };
 
     private Bitmap buf;
     private Canvas bufCanvas;
@@ -70,11 +78,9 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
     private float minP = 2, maxP = -1;
     private long lastPenAt;
 
-    // 손가락
-    private boolean fingerIgnored, fingerMoved, fingerDrawing;
-    private int fingerMax;
+    // 손가락 (밝기)
+    private boolean fingerIgnored, adjusting;
     private float fx, fy;
-    private long fingerAt;
 
     InkSurface(Context c, Listener l) {
         super(c);
@@ -82,8 +88,44 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
         holder = getHolder();
         holder.setFormat(PixelFormat.OPAQUE);
         holder.addCallback(this);
-        slop = Math.max(ViewConfiguration.get(c).getScaledTouchSlop() * 1.5f,
-                12 * getResources().getDisplayMetrics().density);
+        float d = getResources().getDisplayMetrics().density;
+        slop = Math.max(ViewConfiguration.get(c).getScaledTouchSlop() * 2f, 16 * d);
+        text.setColor(Color.BLACK);
+        text.setTextSize(20 * d);
+        text.setTextAlign(Paint.Align.CENTER);
+        box.setColor(Color.BLACK);
+    }
+
+    /** 위쪽 가운데에 잠깐 보이는 안내 (밝기). hideAfterMs > 0 이면 그 뒤 사라진다. */
+    void setOverlay(String msg, long hideAfterMs) {
+        removeCallbacks(hideOverlay);
+        if (msg != null && surfaceReady && buf != null) {
+            float tw = text.measureText(msg), th = text.getTextSize(), pad = th * 0.6f;
+            int cx = getWidth() / 2, top = Math.round(th * 1.5f);
+            Rect r = new Rect(Math.round(cx - tw / 2 - pad), top, Math.round(cx + tw / 2 + pad), Math.round(top + th + pad * 2));
+            Rect area = new Rect(r);
+            if (!overlayRect.isEmpty()) area.union(overlayRect);
+            Canvas c = null;
+            try {
+                c = holder.lockCanvas(new Rect(area));
+            } catch (RuntimeException ignored) {
+                // 화면이 준비되지 않음
+            }
+            if (c != null) {
+                try {
+                    c.drawBitmap(buf, 0, 0, null);
+                    c.drawRect(r, box);
+                    box.setColor(Color.WHITE);
+                    c.drawRect(r.left + 3, r.top + 3, r.right - 3, r.bottom - 3, box);
+                    box.setColor(Color.BLACK);
+                    c.drawText(msg, cx, r.top + pad + th - text.descent() / 2, text);
+                } finally {
+                    holder.unlockCanvasAndPost(c);
+                }
+                overlayRect.set(r);
+            }
+        }
+        if (hideAfterMs > 0) postDelayed(hideOverlay, hideAfterMs);
     }
 
     void setPage(Note n, PageData d) {
@@ -164,39 +206,6 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
         }
     }
 
-    /** 잔상 제거: 검은 화면을 한 번 보냈다가 다시 그린다. */
-    void flash() {
-        if (!surfaceReady) return;
-        Canvas c = holder.lockCanvas();
-        if (c == null) return;
-        c.drawColor(Color.BLACK);
-        holder.unlockCanvasAndPost(c);
-        postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                present(null);
-            }
-        }, 160);
-    }
-
-    /** 획 목록이 바뀐 뒤(되돌리기 등) 그 부분만 다시 그린다. */
-    void refresh(List<Stroke> changed) {
-        if (changed == null || changed.isEmpty() || xf == null) return;
-        Rect u = null;
-        for (Stroke s : changed) {
-            Renderer.bounds(s, xf, tmp);
-            if (u == null) u = new Rect(tmp);
-            else u.union(tmp);
-        }
-        redrawRegion(u);
-        present(u);
-    }
-
-    void refreshAll() {
-        rebuild();
-        present(null);
-    }
-
     // ------------------------------------------------------------ 입력
 
     @Override
@@ -218,15 +227,16 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
         int ai = e.getActionIndex();
 
         // 펜이 새로 닿음 (손바닥이 먼저 닿아 있어도 펜은 따로 따라간다)
-        if (penId < 0 && (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN)) {
-            boolean pen = isPen(e, ai);
-            if (pen || (a == MotionEvent.ACTION_DOWN && listener.fingerDraws())) {
-                fingerDrawing = !pen;
-                fingerIgnored = true; // 이번 동작은 손가락 제스처가 아니다
-                penId = e.getPointerId(ai);
-                penStart(e, ai);
-                return true;
+        if (penId < 0 && (a == MotionEvent.ACTION_DOWN || a == MotionEvent.ACTION_POINTER_DOWN)
+                && isPen(e, ai)) {
+            if (adjusting) { // 밝기 조절 중 펜이 닿으면 밝기 조절은 끝낸다
+                adjusting = false;
+                listener.onBrightnessEnd();
             }
+            fingerIgnored = true;
+            penId = e.getPointerId(ai);
+            penStart(e, ai);
+            return true;
         }
         if (penId >= 0) {
             int pi = e.findPointerIndex(penId);
@@ -244,10 +254,59 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
                 penMove(e.getX(pi), e.getY(pi), e.getPressure(pi));
                 flush();
             }
-            return true;
         }
         fingerEvent(e, a);
         return true;
+    }
+
+    /** 손가락 하나로 위아래로 끌 때만 밝기 조절. 나머지는 무시. */
+    private void fingerEvent(MotionEvent e, int a) {
+        long now = SystemClock.uptimeMillis();
+        switch (a) {
+            case MotionEvent.ACTION_DOWN:
+                fingerIgnored = now - lastPenAt < PALM_MS; // 펜을 쓰는 중 닿은 손바닥
+                adjusting = false;
+                fx = e.getX();
+                fy = e.getY();
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN: // 손가락이 여럿 = 손바닥으로 본다
+                fingerIgnored = true;
+                if (adjusting) {
+                    adjusting = false;
+                    listener.onBrightnessEnd();
+                }
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (fingerIgnored) break;
+                if (now - lastPenAt < PALM_MS) { // 끄는 도중 펜이 다가오면 그만
+                    fingerIgnored = true;
+                    if (adjusting) {
+                        adjusting = false;
+                        listener.onBrightnessEnd();
+                    }
+                    break;
+                }
+                if (!adjusting) {
+                    float dx = Math.abs(e.getX() - fx), dy = Math.abs(e.getY() - fy);
+                    if (dx > slop * 1.5f) {
+                        fingerIgnored = true; // 옆으로 움직이면 손바닥으로 본다
+                    } else if (dy > slop && dy > dx * 2f) {
+                        adjusting = true;
+                        fy = e.getY(); // 여기서부터 잰다 (갑자기 튀지 않게)
+                        listener.onBrightnessStart();
+                    }
+                }
+                if (adjusting) listener.onBrightnessDrag((fy - e.getY()) / (getHeight() * 0.6f));
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (adjusting) listener.onBrightnessEnd();
+                adjusting = false;
+                fingerIgnored = false;
+                break;
+            default:
+                break;
+        }
     }
 
     private void penStart(MotionEvent e, int i) {
@@ -261,7 +320,7 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
             page.beginErase();
             eraseAt(x, y);
         } else {
-            cur = new Stroke(Color.BLACK, listener.penWidth(), listener.pressureKnown() && !fingerDrawing);
+            cur = new Stroke(Color.BLACK, listener.penWidth(), listener.pressureKnown());
             minP = 2;
             maxP = -1;
             addPoint(x, y, e.getPressure(i));
@@ -280,7 +339,7 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
             page.endErase();
         } else if (cur != null) {
             page.addStroke(cur);
-            if (!fingerDrawing && cur.n > 5 && maxP - minP > 0.15f && !listener.pressureKnown()) {
+            if (cur.n > 5 && maxP - minP > 0.15f && !listener.pressureKnown()) {
                 listener.onPressureSeen(); // 이 펜은 필압을 보낸다 → 다음 획부터 필압 반영
             }
         }
@@ -334,44 +393,5 @@ final class InkSurface extends SurfaceView implements SurfaceHolder.Callback {
         if (dirty.isEmpty()) return;
         present(dirty);
         dirty.setEmpty();
-    }
-
-    private void fingerEvent(MotionEvent e, int a) {
-        long now = SystemClock.uptimeMillis();
-        switch (a) {
-            case MotionEvent.ACTION_DOWN:
-                fingerIgnored = now - lastPenAt < PALM_MS; // 펜을 쓰는 중 닿은 손바닥
-                fingerMoved = false;
-                fingerMax = 1;
-                fx = e.getX();
-                fy = e.getY();
-                fingerAt = now;
-                break;
-            case MotionEvent.ACTION_POINTER_DOWN:
-                fingerMax = Math.max(fingerMax, e.getPointerCount());
-                break;
-            case MotionEvent.ACTION_MOVE:
-                if (Math.abs(e.getX() - fx) > slop || Math.abs(e.getY() - fy) > slop) fingerMoved = true;
-                break;
-            case MotionEvent.ACTION_UP:
-                if (fingerIgnored || now - lastPenAt < PALM_MS) {
-                    fingerIgnored = false;
-                    break;
-                }
-                long dt = now - fingerAt;
-                float dx = e.getX() - fx, dy = e.getY() - fy;
-                if (fingerMax == 2 && dt < 500 && !fingerMoved) listener.onUndoGesture();
-                else if (fingerMax == 3 && dt < 500 && !fingerMoved) listener.onRedoGesture();
-                else if (fingerMax == 1) {
-                    if (Math.abs(dx) > getWidth() * 0.15f && Math.abs(dx) > Math.abs(dy) * 1.5f) {
-                        listener.onSwipe(dx < 0 ? 1 : -1);
-                    } else if (!fingerMoved && dt < 600) {
-                        listener.onTap();
-                    }
-                }
-                break;
-            default:
-                break;
-        }
     }
 }
