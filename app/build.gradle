@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.inkcomic'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.inkcomic'
+        minSdk 21          // Android 5.0 이상 (오래된 전자책 리더기 포함)
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // 개인용 설치를 위해 디버그 키로 서명 (스토어 배포 시 자기 키로 바꿀 것)
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    compileOptions.encoding = 'UTF-8'
+
+    dependenciesInfo {
+        includeInApk false
+        includeInBundle false
+    }
+}
+
+// 외부 라이브러리 없음
