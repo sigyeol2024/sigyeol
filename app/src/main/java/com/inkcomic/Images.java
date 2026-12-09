@@ -66,6 +66,90 @@ final class Images {
         return out;
     }
 
+    /**
+     * src 의 region 을 tw×th 로 선명하게(Lanczos) 바꾼 ARGB_8888 비트맵.
+     * 2배 넘게 줄일 때는 먼저 절반씩 줄여 계산량을 줄인다.
+     */
+    static Bitmap resampleRegion(Bitmap src, Rect region, int tw, int th) {
+        Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
+        Bitmap cur = src;
+        Rect r = new Rect(region);
+        boolean own = false;
+        while (r.width() > tw * 2 && r.height() > th * 2) {
+            int nw = Math.max(1, r.width() / 2), nh = Math.max(1, r.height() / 2);
+            Bitmap half = Bitmap.createBitmap(nw, nh, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(half);
+            c.drawColor(Color.WHITE);
+            c.drawBitmap(cur, r, new Rect(0, 0, nw, nh), filter);
+            if (own) cur.recycle();
+            cur = half;
+            own = true;
+            r.set(0, 0, nw, nh);
+        }
+        final Bitmap from = cur;
+        final int left = r.left, top = r.top, sw = r.width(), sh = r.height();
+        final boolean alpha = from.hasAlpha();
+        final Bitmap out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+        final int ow = tw;
+        Resample.run(new Resample.Rows() {
+            @Override
+            public void get(int y, int[] dst) {
+                from.getPixels(dst, 0, sw, left, top + y, sw, 1);
+                if (alpha) { // 투명한 부분은 흰 종이 위에 올린 것으로 본다
+                    for (int i = 0; i < sw; i++) {
+                        int p = dst[i], a = p >>> 24;
+                        if (a == 255) continue;
+                        int inv = 255 - a;
+                        int rr = (((p >> 16) & 255) * a + 255 * inv) / 255;
+                        int gg = (((p >> 8) & 255) * a + 255 * inv) / 255;
+                        int bb = ((p & 255) * a + 255 * inv) / 255;
+                        dst[i] = 0xFF000000 | (rr << 16) | (gg << 8) | bb;
+                    }
+                }
+            }
+        }, sw, sh, tw, th, isGray(from, left, top, sw, sh), new Resample.Sink() {
+            @Override
+            public void put(int y, int[] row) {
+                out.setPixels(row, 0, ow, 0, y, ow, 1);
+            }
+        });
+        if (own) cur.recycle();
+        return out;
+    }
+
+    /** 흑백 그림인지 대충 본다 (흑백이면 리샘플을 한 채널만 계산). */
+    private static boolean isGray(Bitmap b, int left, int top, int w, int h) {
+        int[] row = new int[w];
+        int step = Math.max(1, h / 40);
+        for (int y = 0; y < h; y += step) {
+            b.getPixels(row, 0, w, left, top + y, w, 1);
+            for (int x = 0; x < w; x += 3) {
+                int p = row[x];
+                int r = (p >> 16) & 255, g = (p >> 8) & 255, bl = p & 255;
+                if (Math.abs(r - g) > 12 || Math.abs(g - bl) > 12 || Math.abs(r - bl) > 12) return false;
+            }
+        }
+        return true;
+    }
+
+    /** 윤곽 강조: 주변 평균보다 어두운 곳을 더 어둡게 (연한 글자에 효과적). */
+    static void localContrast(Bitmap bm, int level) {
+        int amt = Enhance.clarityAmount(level);
+        if (amt == 0) return;
+        int w = bm.getWidth(), h = bm.getHeight();
+        int[] lum = new int[w * h], row = new int[w];
+        for (int y = 0; y < h; y++) {
+            bm.getPixels(row, 0, w, 0, y, w, 1);
+            for (int x = 0; x < w; x++) lum[y * w + x] = Enhance.luma(row[x]);
+        }
+        int[] mean = Enhance.boxBlur(lum, w, h, Enhance.clarityRadius(w, h));
+        for (int y = 0; y < h; y++) {
+            bm.getPixels(row, 0, w, 0, y, w, 1);
+            Enhance.clarityRow(row, lum, mean, y * w, w, amt);
+            bm.setPixels(row, 0, w, 0, y, w, 1);
+        }
+    }
+
     /** ARGB_8888 비트맵을 한 줄씩 보정한다 (위·아래 줄 원본은 따로 보관하므로 제자리 처리 가능). */
     static void enhance(Bitmap bm, int darken, int sharpen, boolean bold) {
         if (!Enhance.active(darken, sharpen, bold)) return;

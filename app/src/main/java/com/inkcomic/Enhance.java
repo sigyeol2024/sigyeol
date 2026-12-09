@@ -9,11 +9,14 @@ package com.inkcomic;
 final class Enhance {
     private Enhance() {}
 
-    private static final float[] GAMMA = {1f, 1.4f, 1.8f, 2.4f};
-    private static final int[] BLACK = {0, 8, 16, 28};
-    private static final int[] WHITE = {255, 250, 244, 238};
-    /** 선명하게 세기 (16 = 1배) */
-    private static final int[] SHARP = {0, 10, 22};
+    // 진하게: 끔 / 약하게 / 중간 / 강하게 / 최강
+    private static final float[] GAMMA = {1f, 1.4f, 1.8f, 2.4f, 3.2f};
+    private static final int[] BLACK = {0, 8, 16, 28, 44};
+    private static final int[] WHITE = {255, 250, 244, 238, 228};
+    /** 선명하게 세기 (16 = 1배): 끔 / 약하게 / 중간 / 강하게 */
+    private static final int[] SHARP = {0, 10, 22, 36};
+    /** 윤곽 강조 세기 (16 = 1배): 끔 / 약하게 / 강하게 */
+    private static final int[] CLARITY = {0, 12, 26};
 
     static boolean active(int darken, int sharpen, boolean bold) {
         return darken > 0 || sharpen > 0 || bold;
@@ -68,6 +71,60 @@ final class Enhance {
                 b += amt * (b0 * 9 - bb) / 144;
             }
             out[x] = 0xFF000000 | (lut[clamp(r)] << 16) | (lut[clamp(g)] << 8) | lut[clamp(b)];
+        }
+    }
+
+    static int clarityAmount(int level) {
+        return CLARITY[Math.max(0, Math.min(level, CLARITY.length - 1))];
+    }
+
+    /** 윤곽 강조에 쓰는 주변 범위: 화면 짧은 변의 약 2% */
+    static int clarityRadius(int w, int h) {
+        return Math.max(3, Math.min(w, h) / 50);
+    }
+
+    static int luma(int p) {
+        return (((p >> 16) & 255) * 77 + ((p >> 8) & 255) * 150 + (p & 255) * 29) >> 8;
+    }
+
+    /** 가장자리에서는 창을 줄이는 상자 흐림 (가로 → 세로, 둘 다 누적합이라 반경과 무관하게 빠르다). */
+    static int[] boxBlur(int[] a, int w, int h, int r) {
+        int[] t = new int[w * h], o = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            int base = y * w, sum = 0, lo = 0, hi = -1;
+            for (int x = 0; x < w; x++) {
+                int nhi = Math.min(w - 1, x + r), nlo = Math.max(0, x - r);
+                while (hi < nhi) sum += a[base + ++hi];
+                while (lo < nlo) sum -= a[base + lo++];
+                t[base + x] = sum / (hi - lo + 1);
+            }
+        }
+        int[] col = new int[w];
+        int lo = 0, hi = -1;
+        for (int y = 0; y < h; y++) {
+            int nhi = Math.min(h - 1, y + r), nlo = Math.max(0, y - r);
+            while (hi < nhi) {
+                int b = ++hi * w;
+                for (int x = 0; x < w; x++) col[x] += t[b + x];
+            }
+            while (lo < nlo) {
+                int b = lo++ * w;
+                for (int x = 0; x < w; x++) col[x] -= t[b + x];
+            }
+            int cnt = hi - lo + 1, ob = y * w;
+            for (int x = 0; x < w; x++) o[ob + x] = col[x] / cnt;
+        }
+        return o;
+    }
+
+    /** 한 줄에 윤곽 강조 적용: 주변 평균보다 어두운 곳은 더 어둡게, 밝은 곳은 더 밝게. */
+    static void clarityRow(int[] row, int[] lum, int[] mean, int off, int w, int amt) {
+        for (int x = 0; x < w; x++) {
+            int d = amt * (lum[off + x] - mean[off + x]) / 16;
+            if (d == 0) continue;
+            int p = row[x];
+            row[x] = 0xFF000000 | (clamp(((p >> 16) & 255) + d) << 16)
+                    | (clamp(((p >> 8) & 255) + d) << 8) | clamp((p & 255) + d);
         }
     }
 

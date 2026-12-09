@@ -54,11 +54,15 @@ final class PageRenderer {
         int ow = Math.min(vw, Math.max(1, Math.round(cw * sc)));
         int oh = Math.max(1, Math.round(ch * sc));
         if (!fitWidth) oh = Math.min(oh, vh);
-        if (!Enhance.active(s.contrast(), s.sharpen(), s.bold())) {
+        boolean enhance = Enhance.active(s.contrast(), s.sharpen(), s.bold()) || s.clarity() > 0;
+        if (!s.sharpScaling() && !enhance) {
             return Images.scaleRegion(bm, r, ow, oh, Bitmap.Config.RGB_565, null);
         }
-        // 화면 크기로 줄인 뒤에 보정해야 실제로 보이는 픽셀 기준으로 선명해진다
-        Bitmap full = Images.scaleRegion(bm, r, ow, oh, Bitmap.Config.ARGB_8888, null);
+        // 화면 크기로 바꾼 뒤에 보정해야 실제로 보이는 픽셀 기준으로 선명해진다
+        Bitmap full = s.sharpScaling()
+                ? Images.resampleRegion(bm, r, ow, oh)
+                : Images.scaleRegion(bm, r, ow, oh, Bitmap.Config.ARGB_8888, null);
+        Images.localContrast(full, s.clarity());
         Images.enhance(full, s.contrast(), s.sharpen(), s.bold());
         Bitmap out = full.copy(Bitmap.Config.RGB_565, false);
         full.recycle();
