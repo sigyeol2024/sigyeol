@@ -18,6 +18,11 @@ final class PdfSource implements PageSource {
     }
 
     @Override
+    public String note() {
+        return null;
+    }
+
+    @Override
     public int count() {
         return renderer.getPageCount();
     }

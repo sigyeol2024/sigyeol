@@ -53,6 +53,11 @@ final class FolderSource implements PageSource {
     }
 
     @Override
+    public String note() {
+        return null;
+    }
+
+    @Override
     public int count() {
         return pages.size();
     }

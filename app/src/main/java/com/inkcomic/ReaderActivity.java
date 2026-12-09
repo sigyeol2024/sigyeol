@@ -154,6 +154,7 @@ public final class ReaderActivity extends Activity implements ReaderView.Listene
         count = src.count();
         page = Math.max(0, Math.min(page, count - 1));
         prefs.edit().putInt("n:" + key, count).apply();
+        if (src.note() != null) Toast.makeText(this, src.note(), Toast.LENGTH_LONG).show();
         show();
     }
 

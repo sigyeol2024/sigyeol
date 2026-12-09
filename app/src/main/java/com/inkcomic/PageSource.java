@@ -9,6 +9,9 @@ import java.io.IOException;
 interface PageSource extends Closeable {
     int count();
 
+    /** 열 때 사용자에게 알릴 말 (없으면 null). */
+    String note();
+
     /** 원래 크기 {너비, 높이}. PDF 는 포인트 단위. */
     int[] size(int index) throws IOException;
 

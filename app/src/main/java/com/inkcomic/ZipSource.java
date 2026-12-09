@@ -21,6 +21,13 @@ final class ZipSource implements PageSource {
     }
 
     @Override
+    public String note() {
+        return zip.recovered
+                ? "목차가 손상된 파일이라 복구해서 열었습니다 (" + zip.images.size() + "쪽)"
+                : null;
+    }
+
+    @Override
     public int count() {
         return zip.images.size();
     }

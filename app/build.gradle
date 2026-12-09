@@ -10,8 +10,8 @@ android {
         applicationId 'com.inkcomic'
         minSdk 21          // Android 5.0 이상 (오래된 전자책 리더기 포함)
         targetSdk 34
-        versionCode 2
-        versionName '1.1'
+        versionCode 3
+        versionName '1.2'
     }
 
     buildTypes {
