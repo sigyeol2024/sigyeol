@@ -7,7 +7,7 @@ android {
     compileSdk 34
 
     defaultConfig {
-        applicationId 'com.inkcomic'
+        applicationId 'com.inkcomic.dual' // 원래 InkComic 과 따로 설치되는 두 번째 앱
         minSdk 21          // Android 5.0 이상 (오래된 전자책 리더기 포함)
         targetSdk 34
         versionCode 8

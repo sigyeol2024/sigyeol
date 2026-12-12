@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 만화 칸 모양 아이콘 (흑백) -->
+<!-- 두 번째 앱: 원래 아이콘의 흑백을 뒤집어 구분 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp"
     android:height="48dp"
@@ -10,5 +10,8 @@
         android:pathData="M8,4h32a4,4 0,0 1,4 4v32a4,4 0,0 1,-4 4h-32a4,4 0,0 1,-4 -4v-32a4,4 0,0 1,4 -4z" />
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M9,9h30v13h-30z M9,25h12v14h-12z M24,25h15v14h-15z" />
+        android:pathData="M8,7h32a1,1 0,0 1,1 1v32a1,1 0,0 1,-1 1h-32a1,1 0,0 1,-1 -1v-32a1,1 0,0 1,1 -1z" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M11,11h26v11h-26z M11,25h10v12h-10z M24,25h13v12h-13z" />
 </vector>

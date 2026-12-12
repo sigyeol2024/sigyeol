@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [inkcomic]
+    branches: [inkcomic-dual]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +28,7 @@ jobs:
         with:
           name: InkComic-apk
           path: InkComic.apk
-      # 결과(APK 또는 실패 기록)를 inkcomic-apk 브랜치에 올린다
+      # 결과(APK 또는 실패 기록)를 inkcomic-dual-apk 브랜치에 올린다
       - name: Publish result to apk branch
         if: always()
         run: |
@@ -38,7 +38,7 @@ jobs:
           echo "${{ job.status }} ${{ github.sha }}" > /tmp/out/status.txt
           cd /tmp/out
           git init -q
-          git checkout -q -b inkcomic-apk
+          git checkout -q -b inkcomic-dual-apk
           git add -A
           git -c user.name=ci -c user.email=ci@localhost commit -q -m "build ${{ github.sha }}"
-          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" inkcomic-apk
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" inkcomic-dual-apk
